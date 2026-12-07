@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Support\Facades\Http;
 use RuntimeException;
 
@@ -52,11 +53,11 @@ class GeminiService
             ],
         ];
 
-        $response = Http::timeout($timeout)->post($url, $payload);
+        $response = $this->cliente($timeout)->post($url, $payload);
 
         if ($response->failed()) {
             throw new RuntimeException(
-                'Gemini no pudo generar la descripcion (HTTP '.$response->status().'): '.mb_substr($response->body(), 0, 300)
+                'Gemini no pudo generar la descripcion (HTTP '.$response->status().'): '.$this->detalleError($response->body())
             );
         }
 
@@ -115,11 +116,11 @@ class GeminiService
             ],
         ];
 
-        $response = Http::timeout($timeout)->post($url, $payload);
+        $response = $this->cliente($timeout)->post($url, $payload);
 
         if ($response->failed()) {
             throw new RuntimeException(
-                'Gemini no pudo generar la imagen (HTTP '.$response->status().'): '.mb_substr($response->body(), 0, 300)
+                'Gemini no pudo generar la imagen (HTTP '.$response->status().'): '.$this->detalleError($response->body())
             );
         }
 
@@ -144,6 +145,28 @@ class GeminiService
             'Clean, neutral studio background, soft even product lighting, photorealistic e-commerce catalog photo.',
             'Do not add logos, text or watermarks.',
         ]);
+    }
+
+    /**
+     * Cliente HTTP para Gemini. Se fuerza IPv4: desde el VPS, Google rechaza
+     * con 403 las peticiones que salen por IPv6, mientras que por IPv4 responden bien.
+     */
+    protected function cliente(int $timeout): PendingRequest
+    {
+        return Http::timeout($timeout)->withOptions(['force_ip_resolve' => 'v4']);
+    }
+
+    /**
+     * Resume el cuerpo de error de Google sin volcar HTML al usuario.
+     */
+    protected function detalleError(string $body): string
+    {
+        $limpio = trim($body);
+        if (str_starts_with($limpio, '<')) {
+            return 'Google rechazo la conexion (respuesta HTML).';
+        }
+
+        return mb_substr($limpio, 0, 300);
     }
 
     protected function asegurarApiKey(): void
