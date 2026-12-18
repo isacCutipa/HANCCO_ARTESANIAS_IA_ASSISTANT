@@ -2,8 +2,10 @@
 
 namespace App\Services;
 
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use RuntimeException;
 
 class GeminiService
@@ -89,62 +91,156 @@ class GeminiService
         ]);
     }
 
+    /**
+     * Viste el maniqui con la prenda. Devuelve ['data' => base64, 'mime' => tipo].
+     *
+     * Reintenta cuando Google responde con saturacion (429/5xx), cuando corta la
+     * conexion o cuando devuelve solo texto sin imagen, que es el fallo mas comun
+     * del modelo de imagen. Todo dentro de un presupuesto de tiempo para no pasar
+     * el limite de ejecucion de PHP.
+     *
+     * @param  array{producto?: string, categoria?: string, material?: string, color?: string, maniqui?: string, maniqui_descripcion?: string}  $contexto
+     * @return array{data: string, mime: string}
+     */
     public function generarImagenManiqui(
         string $prendaBase64,
         string $prendaMime,
         string $maniquiBase64,
         string $maniquiMime,
-    ): string {
+        array $contexto = [],
+    ): array {
         $this->asegurarApiKey();
 
-        $model = config('services.gemini.model_image', 'gemini-2.5-flash-image');
-        $timeout = (int) config('services.gemini.timeout', 120);
+        $model = config('services.gemini.model_image', 'gemini-3.1-flash-image');
         $url = 'https://generativelanguage.googleapis.com/v1beta/models/'.$model.':generateContent?key='.urlencode((string) $this->apiKey);
 
+        // Cada imagen va precedida de una etiqueta: asi el modelo no confunde
+        // cual es la prenda y cual el maniqui (antes se le pedia "la primera" y "la segunda").
         $payload = [
             'contents' => [
                 [
+                    'role' => 'user',
                     'parts' => [
-                        ['text' => $this->promptComposicionManiqui()],
+                        ['text' => 'IMAGE A - GARMENT (the product to sell):'],
                         ['inline_data' => ['mime_type' => $prendaMime, 'data' => $prendaBase64]],
+                        ['text' => 'IMAGE B - MANNEQUIN (the base photo to edit):'],
                         ['inline_data' => ['mime_type' => $maniquiMime, 'data' => $maniquiBase64]],
+                        ['text' => $this->promptComposicionManiqui($contexto)],
                     ],
                 ],
             ],
             'generationConfig' => [
-                'responseModalities' => ['Image', 'Text'],
+                'responseModalities' => ['TEXT', 'IMAGE'],
+                'temperature' => 0.4,
             ],
         ];
 
-        $response = $this->cliente($timeout)->post($url, $payload);
+        $intentos = max(1, (int) config('services.gemini.image_attempts', 3));
+        $limite = microtime(true) + (int) config('services.gemini.image_budget', 150);
+        $ultimoError = 'Gemini no devolvio datos de imagen en la respuesta.';
 
-        if ($response->failed()) {
-            throw new RuntimeException(
-                'Gemini no pudo generar la imagen (HTTP '.$response->status().'): '.$this->detalleError($response->body())
-            );
-        }
-
-        foreach ($response->json('candidates.0.content.parts', []) as $part) {
-            $inline = $part['inlineData'] ?? $part['inline_data'] ?? null;
-            if (! empty($inline['data'])) {
-                return $inline['data'];
+        for ($intento = 1; $intento <= $intentos; $intento++) {
+            $restante = (int) floor($limite - microtime(true));
+            if ($restante < 20) {
+                break;
             }
+
+            try {
+                $timeout = min((int) config('services.gemini.timeout', 120), $restante);
+                $response = $this->cliente($timeout)->post($url, $payload);
+            } catch (ConnectionException $e) {
+                $ultimoError = 'No se pudo conectar con Gemini o tardo demasiado: '.$e->getMessage();
+                $this->esperarAntesDeReintentar($intento);
+
+                continue;
+            }
+
+            if ($response->failed()) {
+                $ultimoError = 'Gemini no pudo generar la imagen (HTTP '.$response->status().'): '.$this->detalleError($response->body());
+
+                // 400/401/403/404 no se arreglan reintentando (clave, modelo o imagen invalida).
+                if (! in_array($response->status(), [408, 429, 500, 502, 503, 504], true)) {
+                    throw new RuntimeException($ultimoError);
+                }
+
+                $this->esperarAntesDeReintentar($intento, $response->status() === 429 ? 6 : 2);
+
+                continue;
+            }
+
+            $bloqueo = $response->json('promptFeedback.blockReason');
+            if ($bloqueo) {
+                throw new RuntimeException(
+                    'Google bloqueo la solicitud por sus filtros de seguridad ('.$bloqueo.'). Prueba con otra foto de la prenda.'
+                );
+            }
+
+            $textoModelo = '';
+            foreach ($response->json('candidates.0.content.parts', []) as $part) {
+                $inline = $part['inlineData'] ?? $part['inline_data'] ?? null;
+                if (! empty($inline['data'])) {
+                    return [
+                        'data' => $inline['data'],
+                        'mime' => $inline['mimeType'] ?? $inline['mime_type'] ?? 'image/png',
+                    ];
+                }
+                $textoModelo .= $part['text'] ?? '';
+            }
+
+            $motivo = (string) $response->json('candidates.0.finishReason', '');
+            $ultimoError = 'Gemini no devolvio imagen'
+                .($motivo !== '' && $motivo !== 'STOP' ? ' (motivo: '.$motivo.')' : '')
+                .($textoModelo !== '' ? '. Respuesta: '.mb_substr(trim($textoModelo), 0, 200) : '.');
+
+            Log::warning('Gemini respondio sin imagen, reintentando', [
+                'intento' => $intento,
+                'finish_reason' => $motivo,
+                'texto' => mb_substr($textoModelo, 0, 200),
+            ]);
         }
 
-        throw new RuntimeException('Gemini no devolvio datos de imagen en la respuesta.');
+        throw new RuntimeException($ultimoError.' Intenta de nuevo en un momento.');
     }
 
-    protected function promptComposicionManiqui(): string
+    protected function esperarAntesDeReintentar(int $intento, int $base = 2): void
     {
-        return implode(' ', [
-            'The first image shows a garment (product photo).',
-            'The second image shows an empty mannequin.',
-            'Dress the mannequin from the second image with the garment from the first image.',
-            'Preserve the exact design, colors, patterns and texture of the garment.',
-            'Place it naturally on the mannequin as it would be worn.',
-            'Clean, neutral studio background, soft even product lighting, photorealistic e-commerce catalog photo.',
-            'Do not add logos, text or watermarks.',
-        ]);
+        sleep(min($base * $intento, 10));
+    }
+
+    /**
+     * @param  array<string, string|null>  $contexto
+     */
+    protected function promptComposicionManiqui(array $contexto = []): string
+    {
+        $datos = collect([
+            'Product name' => $contexto['producto'] ?? null,
+            'Category' => $contexto['categoria'] ?? null,
+            'Material' => $contexto['material'] ?? null,
+            'Color' => $contexto['color'] ?? null,
+            'Mannequin' => trim(($contexto['maniqui'] ?? '').' '.($contexto['maniqui_descripcion'] ?? '')) ?: null,
+        ])->filter(fn ($v) => $v !== null && trim((string) $v) !== '')
+            ->map(fn ($v, $k) => '- '.$k.': '.trim((string) $v))
+            ->implode("\n");
+
+        return implode("\n", array_filter([
+            'TASK: Edit IMAGE B so the mannequin is wearing the exact garment shown in IMAGE A.',
+            'This is a product photo for an online store of handmade Peruvian alpaca garments, so the garment must look exactly like the real one the customer will receive.',
+            $datos !== '' ? "PRODUCT INFO:\n".$datos : null,
+            'GARMENT FIDELITY (most important):',
+            '- Copy the garment from IMAGE A exactly: same type of garment, same colors and shades, same patterns, stripes, motifs and their position, same knit texture, neckline, sleeves, length, buttons, zippers, fringes and trims.',
+            '- Do not redesign, simplify, recolor, mirror or "improve" the garment. Do not add or remove any detail, pocket, print or decoration.',
+            '- Ignore everything in IMAGE A that is not the garment: hands, people, hangers, tables, floors, other clothes, tags and background.',
+            '- If part of the garment is folded or hidden in IMAGE A, complete it consistently with the visible parts.',
+            'MANNEQUIN AND FIT:',
+            '- Keep the same mannequin from IMAGE B: same body shape, pose, size, color, camera angle and framing. Do not turn it into a real person and do not add a head, face or limbs it does not have.',
+            '- Replace any clothing the mannequin already wears with this garment. Dress it only with this garment; do not add extra clothes or accessories.',
+            '- The garment must fit naturally at a realistic scale for this mannequin, with natural folds, drape and contact shadows, as if it were physically worn.',
+            '- If the garment is an accessory (scarf, hat, gloves, poncho, shawl), place it where it is normally worn.',
+            'PHOTO STYLE:',
+            '- Photorealistic e-commerce catalog photo, the whole garment visible and centered, sharp focus on the fabric texture.',
+            '- Plain clean light neutral background, soft even studio lighting, true-to-life colors (no color filters or strong shadows).',
+            '- No text, logos, watermarks, borders or collage. Output exactly one image.',
+        ]));
     }
 
     /**

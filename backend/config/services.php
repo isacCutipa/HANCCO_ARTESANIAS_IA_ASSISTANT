@@ -5,7 +5,7 @@ return [
     'gemini' => [
         'api_key' => env('GEMINI_API_KEY'),
         'model' => env('GEMINI_MODEL', 'gemini-flash-latest'),
-        'model_image' => env('GEMINI_MODEL_IMAGE', 'gemini-2.5-flash-image'),
+        'model_image' => env('GEMINI_MODEL_IMAGE', 'gemini-3.1-flash-image'),
         'timeout' => (int) env('GEMINI_TIMEOUT', 120),
     ],
 

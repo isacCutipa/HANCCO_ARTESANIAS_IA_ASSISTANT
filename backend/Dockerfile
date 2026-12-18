@@ -14,6 +14,11 @@ ENV PHP_OPCACHE_ENABLE=1 \
 
 WORKDIR /var/www/html
 
+# GD y EXIF: para reducir y enderezar las fotos del celular antes de enviarlas a Gemini.
+USER root
+RUN install-php-extensions gd exif
+USER www-data
+
 # 1) Dependencias primero, para aprovechar la cache de Docker entre despliegues.
 COPY --chown=www-data:www-data composer.json composer.lock ./
 RUN composer install --no-dev --no-interaction --prefer-dist --no-scripts --no-autoloader
