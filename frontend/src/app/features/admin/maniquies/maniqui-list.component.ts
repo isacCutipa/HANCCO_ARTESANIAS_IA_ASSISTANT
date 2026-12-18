@@ -5,12 +5,13 @@ import { ManiquiService, Maniqui, ManiquiDatos } from '../../../core/services/ma
 import { CategoriaService } from '../../../core/services/categoria.service';
 import { ToastService } from '../../../core/services/toast.service';
 import { Categoria } from '../../../core/models/categoria.model';
+import { PhotoEditorComponent } from '../../../shared/components/photo-editor/photo-editor.component';
 
 @Component({
   selector: 'app-maniqui-list',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [CommonModule, FormsModule],
+  imports: [CommonModule, FormsModule, PhotoEditorComponent],
   template: `
     <div class="page">
       <header class="page-head">
@@ -95,9 +96,17 @@ import { Categoria } from '../../../core/models/categoria.model';
                   <button type="button" class="btn btn-secondary btn-sm" (click)="fileInput.click()">
                     Elegir imagen
                   </button>
-                  <p class="hint">JPG, PNG, WEBP. Max 10MB.</p>
+                  <p class="hint">JPG, PNG, WEBP. Podras recortarla antes de guardar.</p>
                 </div>
               </div>
+              @if (archivoEditar(); as f) {
+                <app-photo-editor
+                  [file]="f"
+                  titulo="Recortar foto del maniqui"
+                  (listoArchivo)="usarEditada($event)"
+                  (cancelar)="archivoEditar.set(null)"
+                />
+              }
             </div>
 
             <div class="form-group">
@@ -165,6 +174,7 @@ export class ManiquiListComponent implements OnInit {
   error = signal('');
   preview = signal('');
   imagenFile = signal<File | null>(null);
+  archivoEditar = signal<File | null>(null);
   sinImagen = signal<number[]>([]);
 
   form = { nombre: '', categoria_id: null as number | null, descripcion: '', activo: true };
@@ -224,7 +234,15 @@ export class ManiquiListComponent implements OnInit {
   onFile(event: Event): void {
     const input = event.target as HTMLInputElement;
     const file = input.files?.[0];
+    input.value = ''; // permite volver a elegir la misma foto
     if (!file) return;
+    this.archivoEditar.set(file);
+  }
+
+  usarEditada(file: File): void {
+    this.archivoEditar.set(null);
+    const anterior = this.preview();
+    if (anterior.startsWith('blob:')) URL.revokeObjectURL(anterior);
     this.imagenFile.set(file);
     this.preview.set(URL.createObjectURL(file));
   }

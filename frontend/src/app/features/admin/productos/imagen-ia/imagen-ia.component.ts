@@ -7,12 +7,13 @@ import { ManiquiService, Maniqui } from '../../../../core/services/maniqui.servi
 import { ProductoService } from '../../../../core/services/producto.service';
 import { ToastService } from '../../../../core/services/toast.service';
 import { Imagen, Producto } from '../../../../core/models/producto.model';
+import { PhotoEditorComponent } from '../../../../shared/components/photo-editor/photo-editor.component';
 
 @Component({
   selector: 'app-imagen-ia',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [CommonModule, FormsModule, RouterLink],
+  imports: [CommonModule, FormsModule, RouterLink, PhotoEditorComponent],
   template: `
     <div class="page">
       <a [routerLink]="['/admin/productos', id, 'editar']" class="back-link">← Editar producto</a>
@@ -32,8 +33,17 @@ import { Imagen, Producto } from '../../../../core/models/producto.model';
               📷 Subir imagen
             }
           </button>
-          <p class="hint">JPG, PNG, WEBP. Max 10MB.</p>
+          <p class="hint">JPG, PNG, WEBP. Podras recortarla y girarla antes de subirla.</p>
         </div>
+
+        @if (archivoEditar(); as f) {
+          <app-photo-editor
+            [file]="f"
+            titulo="Recortar foto del producto"
+            (listoArchivo)="subirEditada($event)"
+            (cancelar)="archivoEditar.set(null)"
+          />
+        }
 
         @if (error()) {
           <div class="alert alert-error mt-2">{{ error() }}</div>
@@ -264,6 +274,7 @@ export class ImagenIaComponent implements OnInit {
   maniquies = signal<Maniqui[]>([]);
 
   subiendo = signal(false);
+  archivoEditar = signal<File | null>(null);
   procesandoIa = signal(false);
   error = signal('');
   mensaje = signal('');
@@ -304,8 +315,15 @@ export class ImagenIaComponent implements OnInit {
   onFile(event: Event): void {
     const input = event.target as HTMLInputElement;
     const file = input.files?.[0];
+    input.value = ''; // permite volver a elegir la misma foto
     if (!file) return;
+    this.error.set('');
+    this.mensaje.set('');
+    this.archivoEditar.set(file);
+  }
 
+  subirEditada(file: File): void {
+    this.archivoEditar.set(null);
     const productoId = Number(this.id ?? this.route.snapshot.paramMap.get('id'));
     this.subiendo.set(true);
     this.imagenSvc.subir(productoId, file).subscribe({
@@ -313,7 +331,6 @@ export class ImagenIaComponent implements OnInit {
         this.subiendo.set(false);
         this.mensaje.set('Imagen subida.');
         this.cargarImagenes(productoId);
-        input.value = '';
       },
       error: (err) => {
         this.subiendo.set(false);
