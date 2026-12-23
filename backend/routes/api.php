@@ -76,6 +76,8 @@ Route::middleware(['auth:sanctum', 'admin'])->prefix('admin')->group(function ()
     Route::get('productos/{producto}/imagenes', [AdminImagenController::class, 'index']);
     Route::post('productos/{producto}/imagenes', [AdminImagenController::class, 'store']);
     Route::get('imagenes/{imagen}', [AdminImagenController::class, 'show']);
+    Route::get('imagenes/{imagen}/archivo', [AdminImagenController::class, 'archivo']);
+    Route::post('imagenes/{imagen}/reemplazar', [AdminImagenController::class, 'reemplazar']);
     Route::patch('imagenes/{imagen}', [AdminImagenController::class, 'update']);
     Route::delete('imagenes/{imagen}', [AdminImagenController::class, 'destroy']);
     Route::post('imagenes/{imagen}/mejorar-ia', [AdminImagenController::class, 'mejorarConIa']);

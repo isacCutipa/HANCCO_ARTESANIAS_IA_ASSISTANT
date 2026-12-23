@@ -331,7 +331,7 @@
   flex-wrap: wrap;
   padding: 0.9rem;
 
-  .btn { flex: 1; min-width: 0; }
+  .btn { flex: 1 1 auto; white-space: nowrap; }
   .btn-secondary { @include btn-outline; }
   .btn-danger { @include btn-danger; }
 }

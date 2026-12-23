@@ -10,6 +10,7 @@ use App\Services\CloudflareR2Service;
 use App\Services\ImageEnhancementService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Log;
 
 class ImagenController extends Controller
@@ -83,6 +84,55 @@ class ImagenController extends Controller
         }
 
         $imagen->update(array_filter($data, fn ($v) => $v !== null));
+
+        return response()->json([
+            'message' => 'Imagen actualizada.',
+            'data' => new ImagenResource($imagen->fresh()),
+        ]);
+    }
+
+    /** Bytes de la foto guardada: R2 no envia CORS y el editor los necesita en un canvas. */
+    public function archivo(Imagen $imagen): Response|JsonResponse
+    {
+        $bytes = $this->r2->obtenerBytes($imagen->url_cloudflare_s3);
+        $mime = $bytes ? (new \finfo(FILEINFO_MIME_TYPE))->buffer($bytes) : null;
+
+        if (! $mime || ! str_starts_with($mime, 'image/')) {
+            return response()->json(['message' => 'No se encontro el archivo de la imagen.'], 404);
+        }
+
+        return response($bytes, 200, [
+            'Content-Type' => $mime,
+            'Cache-Control' => 'private, no-store',
+            'X-Content-Type-Options' => 'nosniff',
+        ]);
+    }
+
+    /** Cambia el archivo de una imagen ya subida; conserva id, orden, principal y datos de IA. */
+    public function reemplazar(Request $request, Imagen $imagen): JsonResponse
+    {
+        $request->validate([
+            'imagen' => ['required', 'file', 'image', 'mimes:jpg,jpeg,png,webp', 'max:10240'],
+        ]);
+
+        $urlAnterior = $imagen->url_cloudflare_s3;
+        $subida = $this->r2->subir(
+            $request->file('imagen'),
+            $imagen->producto->slug,
+            $imagen->generada_ia ? CloudflareR2Service::TIPO_IMAGEN_IA : CloudflareR2Service::TIPO_FOTO_REAL,
+        );
+
+        $imagen->update(['url_cloudflare_s3' => $subida['url']]);
+
+        // La foto nueva ya quedo guardada: si falla el borrado de la anterior, solo se registra.
+        try {
+            $this->r2->eliminar($urlAnterior);
+        } catch (\Throwable $e) {
+            Log::warning('No se pudo borrar la imagen anterior', [
+                'imagen_id' => $imagen->id,
+                'error' => $e->getMessage(),
+            ]);
+        }
 
         return response()->json([
             'message' => 'Imagen actualizada.',

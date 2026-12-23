@@ -31,6 +31,17 @@ export class ImagenService {
     return this.http.patch<ApiResponse<Imagen>>(`${this.apiUrl}/admin/imagenes/${id}`, data);
   }
 
+  /** Archivo original via API (R2 no envia CORS, el navegador no puede leerlo directo). */
+  descargar(id: number): Observable<Blob> {
+    return this.http.get(`${this.apiUrl}/admin/imagenes/${id}/archivo`, { responseType: 'blob' });
+  }
+
+  reemplazar(id: number, archivo: File): Observable<ApiResponse<Imagen>> {
+    const fd = new FormData();
+    fd.append('imagen', archivo);
+    return this.http.post<ApiResponse<Imagen>>(`${this.apiUrl}/admin/imagenes/${id}/reemplazar`, fd);
+  }
+
   eliminar(id: number): Observable<{ message: string }> {
     return this.http.delete<{ message: string }>(`${this.apiUrl}/admin/imagenes/${id}`);
   }

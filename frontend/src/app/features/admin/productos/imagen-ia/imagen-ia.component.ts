@@ -39,9 +39,9 @@ import { PhotoEditorComponent } from '../../../../shared/components/photo-editor
         @if (archivoEditar(); as f) {
           <app-photo-editor
             [file]="f"
-            titulo="Recortar foto del producto"
-            (listoArchivo)="subirEditada($event)"
-            (cancelar)="archivoEditar.set(null)"
+            [titulo]="imagenEditando() ? 'Editar foto subida' : 'Recortar foto del producto'"
+            (listoArchivo)="guardarEditada($event)"
+            (cancelar)="cancelarEdicion()"
           />
         }
 
@@ -68,6 +68,13 @@ import { PhotoEditorComponent } from '../../../../shared/components/photo-editor
                 </div>
 
                 <div class="img-actions">
+                  <button class="btn btn-secondary btn-sm" (click)="editarSubida(img)" [disabled]="abriendoId() !== null || subiendo()">
+                    @if (abriendoId() === img.id) {
+                      <span class="spinner"></span> Abriendo...
+                    } @else {
+                      ✂️ Editar foto
+                    }
+                  </button>
                   <button class="btn btn-secondary btn-sm" (click)="abrirIa(img)" [disabled]="procesandoIa()">
                     ✨ Generar con IA
                   </button>
@@ -170,6 +177,13 @@ import { PhotoEditorComponent } from '../../../../shared/components/photo-editor
                   </div>
 
                   <div class="visor-actions">
+                    <button class="btn btn-secondary btn-sm" (click)="editarSubida(imgV)" [disabled]="abriendoId() !== null || subiendo()">
+                      @if (abriendoId() === imgV.id) {
+                        <span class="spinner"></span> Abriendo...
+                      } @else {
+                        ✂️ Editar foto
+                      }
+                    </button>
                     <button class="btn btn-secondary btn-sm" (click)="abrirIa(imgV)">✨ Generar con IA</button>
                     @if (!imgV.es_principal) {
                       <button class="btn btn-secondary btn-sm" (click)="marcarPrincipal(imgV); cerrarVisor()">Marcar principal</button>
@@ -275,6 +289,9 @@ export class ImagenIaComponent implements OnInit {
 
   subiendo = signal(false);
   archivoEditar = signal<File | null>(null);
+  /** Imagen ya subida que se esta editando; null = foto nueva. */
+  imagenEditando = signal<Imagen | null>(null);
+  abriendoId = signal<number | null>(null);
   procesandoIa = signal(false);
   error = signal('');
   mensaje = signal('');
@@ -319,7 +336,54 @@ export class ImagenIaComponent implements OnInit {
     if (!file) return;
     this.error.set('');
     this.mensaje.set('');
+    this.imagenEditando.set(null);
     this.archivoEditar.set(file);
+  }
+
+  editarSubida(img: Imagen): void {
+    if (this.abriendoId() !== null) return;
+    this.error.set('');
+    this.mensaje.set('');
+    this.abriendoId.set(img.id);
+    this.imagenSvc.descargar(img.id).subscribe({
+      next: (blob) => {
+        this.abriendoId.set(null);
+        this.cerrarVisor();
+        this.imagenEditando.set(img);
+        this.archivoEditar.set(new File([blob], `foto-${img.id}.jpg`, { type: blob.type }));
+      },
+      error: () => {
+        this.abriendoId.set(null);
+        this.cerrarVisor();
+        this.error.set('No se pudo abrir la foto para editarla. Intenta otra vez.');
+      },
+    });
+  }
+
+  cancelarEdicion(): void {
+    this.archivoEditar.set(null);
+    this.imagenEditando.set(null);
+  }
+
+  guardarEditada(file: File): void {
+    const img = this.imagenEditando();
+    if (!img) {
+      this.subirEditada(file);
+      return;
+    }
+    this.cancelarEdicion();
+    this.subiendo.set(true);
+    this.imagenSvc.reemplazar(img.id, file).subscribe({
+      next: (res) => {
+        this.subiendo.set(false);
+        this.mensaje.set('Foto actualizada.');
+        this.imagenes.update((list) => list.map((i) => (i.id === img.id ? res.data : i)));
+      },
+      error: (err) => {
+        this.subiendo.set(false);
+        this.error.set(err.error?.message ?? 'Error al guardar la foto editada.');
+      },
+    });
   }
 
   subirEditada(file: File): void {
